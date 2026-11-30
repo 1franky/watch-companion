@@ -19,7 +19,8 @@ object GpxWriter {
         for (p in points) {
             append("""      <trkpt lat="""").append(coordinate(p.latitude))
             append("""" lon="""").append(coordinate(p.longitude)).append("\">")
-            p.altitudeMeters?.takeUnless { it.isNaN() }?.let { append("<ele>").append("%.1f".format(Locale.ROOT, it)).append("</ele>") }
+            // Defensa también aquí: grabaciones anteriores a WC-63 guardaron `Double.MAX_VALUE` como altitud.
+            p.altitudeMeters?.takeIf { it.isFinite() && it in -500.0..9_000.0 }?.let { append("<ele>").append("%.1f".format(Locale.ROOT, it)).append("</ele>") }
             append("<time>").append(time(p.timeEpochMs)).append("</time>")
             p.heartRateBpm?.let {
                 append("<extensions><gpxtpx:TrackPointExtension><gpxtpx:hr>").append(it)

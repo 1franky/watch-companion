@@ -60,6 +60,8 @@ data class RecordingSummary(
  * - `meta.properties`: id, inicio, fin y estado. Se reescribe de forma atómica (archivo temporal y `rename`).
  * - `points.csv`: diario de solo-añadir, una línea por punto, sincronizado a disco en cada lote. Si el reloj se apaga a
  *   media escritura, la última línea queda cortada y se descarta al leer: se pierde como mucho el último lote.
+ * - `hr.csv`: diario aparte de las lecturas de FC (WC-63), con las mismas garantías. La FC y el GPS llegan en lotes
+ *   distintos y desfasados (sobre todo con la pantalla apagada), así que no se unen al llegar: se unen al cerrar.
  * - `track.gpx`: se genera al cerrar la grabación. Es lo que se subirá a Velora como fuente secundaria (WC-54); nunca a
  *   Strava (02 §7). El reloj no tiene red propia: no puede subir nada por su cuenta.
  *
@@ -75,7 +77,7 @@ class TrackRecorder(
         var points = 0
         var distance = 0.0
         var last: TrackPoint? = null
-        val heartRates = ArrayDeque<HeartRateSample>()
+        var lastHeartRateAt: Long? = null
     }
 
     /** Id de la grabación abierta en este proceso, si hay una. */
@@ -103,37 +105,43 @@ class TrackRecorder(
         val (dir, meta) = recordings().firstOrNull { it.second.status == RecordingStatus.RECORDING } ?: return null
         val open = Open(meta.id, dir, meta.startedAt)
         readPoints(dir).forEach { open.track(it) }
+        open.lastHeartRateAt = readHeartRates(dir).lastOrNull()?.timeEpochMs
         current = open
         return open.id
     }
 
     /**
-     * Agrega un lote: [locations] tal como llegan de Health Services y las lecturas de FC del mismo lote. Cada punto
-     * lleva la lectura de FC más cercana en el tiempo (±[HR_MATCH_WINDOW_MS]); si no hay, va sin FC.
+     * Agrega un lote: [locations] tal como llegan de Health Services y las lecturas de FC del mismo lote. Cada uno va a
+     * su diario; la FC se asocia a los puntos al cerrar (lectura más cercana a ±[HR_MATCH_WINDOW_MS]), porque una lectura
+     * puede llegar en un lote anterior o posterior al de sus puntos.
      *
-     * Se descartan coordenadas inválidas y puntos que no avanzan en el tiempo (un lote repetido no duplica el track).
+     * Se descartan coordenadas inválidas, lecturas no positivas y lo que no avanza en el tiempo (un lote repetido no
+     * duplica nada).
      */
     @Synchronized
     fun append(locations: List<TrackPoint>, heartRates: List<HeartRateSample>) {
         val open = current ?: return
-        open.heartRates.addAll(heartRates.sortedBy { it.timeEpochMs })
+        val acceptedHr = mutableListOf<HeartRateSample>()
+        for (sample in heartRates.sortedBy { it.timeEpochMs }) {
+            if (sample.bpm <= 0) continue
+            val lastTime = acceptedHr.lastOrNull()?.timeEpochMs ?: open.lastHeartRateAt
+            if (lastTime != null && sample.timeEpochMs <= lastTime) continue
+            acceptedHr += sample
+        }
+        if (acceptedHr.isNotEmpty()) {
+            appendLines(File(open.dir, HEART_RATES), acceptedHr.joinToString(separator = "") { "${it.timeEpochMs},${it.bpm}\n" })
+            open.lastHeartRateAt = acceptedHr.last().timeEpochMs
+        }
+
         val accepted = mutableListOf<TrackPoint>()
         for (raw in locations.sortedBy { it.timeEpochMs }) {
             if (!raw.isValid()) continue
             val lastTime = (accepted.lastOrNull() ?: open.last)?.timeEpochMs
             if (lastTime != null && raw.timeEpochMs <= lastTime) continue
-            accepted += raw.copy(heartRateBpm = raw.heartRateBpm ?: nearestHeartRate(open.heartRates, raw.timeEpochMs))
-        }
-        open.heartRates.lastOrNull()?.let { newest ->
-            while (open.heartRates.isNotEmpty() && newest.timeEpochMs - open.heartRates.first().timeEpochMs > HR_BUFFER_MS) {
-                open.heartRates.removeFirst()
-            }
+            accepted += raw.copy(altitudeMeters = raw.altitudeMeters?.takeIf { it.isPlausibleAltitude() })
         }
         if (accepted.isEmpty()) return
-        FileOutputStream(File(open.dir, POINTS), true).use { out ->
-            out.write(accepted.joinToString(separator = "") { it.toCsvLine() }.toByteArray())
-            out.fd.sync()
-        }
+        appendLines(File(open.dir, POINTS), accepted.joinToString(separator = "") { it.toCsvLine() })
         accepted.forEach { open.track(it) }
     }
 
@@ -190,7 +198,7 @@ class TrackRecorder(
     }
 
     private fun close(open: Open, status: RecordingStatus, endedAt: Long): RecordingSummary {
-        val points = readPoints(open.dir)
+        val points = withHeartRates(readPoints(open.dir), readHeartRates(open.dir))
         val gpx = File(open.dir, GPX)
         if (points.isNotEmpty()) {
             val tmp = File(open.dir, "$GPX.tmp")
@@ -256,30 +264,64 @@ class TrackRecorder(
         )
     }
 
-    /** Lee el diario; una línea incompleta o ilegible (escritura cortada) se ignora. */
-    private fun readPoints(dir: File): List<TrackPoint> {
-        val file = File(dir, POINTS).takeIf { it.isFile } ?: return emptyList()
+    /** Añade al diario y lo sincroniza a disco antes de volver. */
+    private fun appendLines(file: File, lines: String) {
+        FileOutputStream(file, true).use { out ->
+            out.write(lines.toByteArray())
+            out.fd.sync()
+        }
+    }
+
+    /** Lee el diario de puntos; una línea incompleta o ilegible (escritura cortada) se ignora. */
+    private fun readPoints(dir: File): List<TrackPoint> = completeLines(File(dir, POINTS)).mapNotNull { parseCsvLine(it) }.toList()
+
+    /** Lee el diario de FC (no existe en grabaciones anteriores a WC-63: entonces no hay lecturas). */
+    private fun readHeartRates(dir: File): List<HeartRateSample> = completeLines(File(dir, HEART_RATES)).mapNotNull { line ->
+        val f = line.split(',')
+        if (f.size != 2) return@mapNotNull null
+        val time = f[0].toLongOrNull() ?: return@mapNotNull null
+        val bpm = f[1].toIntOrNull()?.takeIf { it > 0 } ?: return@mapNotNull null
+        HeartRateSample(time, bpm)
+    }.toList()
+
+    /** Solo cuentan las líneas terminadas en salto de línea: la última sin él quedó a medio escribir. */
+    private fun completeLines(file: File): Sequence<String> {
+        if (!file.isFile) return emptySequence()
         val text = file.readText()
-        // Solo cuentan las líneas terminadas en salto de línea: la última sin él quedó a medio escribir.
-        val complete = text.substring(0, text.lastIndexOf('\n') + 1)
-        return complete.lineSequence().mapNotNull { parseCsvLine(it) }.toList()
+        return text.substring(0, text.lastIndexOf('\n') + 1).lineSequence()
     }
 
     companion object {
         /** Ventana para asociar una lectura de FC a un punto GPS. */
         const val HR_MATCH_WINDOW_MS = 5_000L
 
-        /** Cuántas lecturas de FC se guardan en memoria para asociar puntos del lote siguiente. */
-        private const val HR_BUFFER_MS = 30_000L
-
         private const val META = "meta.properties"
         private const val POINTS = "points.csv"
+        private const val HEART_RATES = "hr.csv"
         private const val GPX = "track.gpx"
         private const val EARTH_RADIUS_M = 6_371_008.8
 
-        internal fun nearestHeartRate(samples: Collection<HeartRateSample>, timeEpochMs: Long): Int? =
-            samples.filter { abs(it.timeEpochMs - timeEpochMs) <= HR_MATCH_WINDOW_MS }
-                .minByOrNull { abs(it.timeEpochMs - timeEpochMs) }?.bpm?.takeIf { it > 0 }
+        /** Altitud que se puede creer: Health Services marca la ausente con `Double.MAX_VALUE` (WC-63). */
+        private const val MIN_ALTITUDE_M = -500.0
+        private const val MAX_ALTITUDE_M = 9_000.0
+
+        internal fun Double.isPlausibleAltitude(): Boolean = isFinite() && this in MIN_ALTITUDE_M..MAX_ALTITUDE_M
+
+        /** FC más cercana a [timeEpochMs] dentro de ±[HR_MATCH_WINDOW_MS]. [samples] debe venir ordenada por tiempo. */
+        internal fun nearestHeartRate(samples: List<HeartRateSample>, timeEpochMs: Long): Int? {
+            if (samples.isEmpty()) return null
+            val i = samples.binarySearchBy(timeEpochMs) { it.timeEpochMs }.let { if (it >= 0) it else -it - 1 }
+            return listOfNotNull(samples.getOrNull(i - 1), samples.getOrNull(i))
+                .filter { abs(it.timeEpochMs - timeEpochMs) <= HR_MATCH_WINDOW_MS && it.bpm > 0 }
+                .minByOrNull { abs(it.timeEpochMs - timeEpochMs) }?.bpm
+        }
+
+        /** Une la FC con los puntos al cerrar. Un punto que ya traía FC la conserva. */
+        internal fun withHeartRates(points: List<TrackPoint>, heartRates: List<HeartRateSample>): List<TrackPoint> {
+            if (heartRates.isEmpty()) return points
+            val sorted = heartRates.sortedBy { it.timeEpochMs }
+            return points.map { p -> if (p.heartRateBpm != null) p else p.copy(heartRateBpm = nearestHeartRate(sorted, p.timeEpochMs)) }
+        }
 
         internal fun haversineMeters(a: TrackPoint, b: TrackPoint): Double {
             val dLat = Math.toRadians(b.latitude - a.latitude)

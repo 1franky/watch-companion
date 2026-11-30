@@ -142,7 +142,9 @@ internal fun ExerciseUpdate.toSnapshot(boot: Instant): ExerciseSnapshot {
                 timeEpochMs = point.getTimeInstant(boot).toEpochMilli(),
                 latitude = point.value.latitude,
                 longitude = point.value.longitude,
-                altitudeMeters = point.value.altitude.takeUnless { it.isNaN() },
+                // Sin altitud, Health Services manda LocationData.ALTITUDE_UNAVAILABLE (= Double.MAX_VALUE, constante
+                // interna en 1.1.0), no NaN (WC-63).
+                altitudeMeters = point.value.altitude.takeIf { it.isFinite() && it != Double.MAX_VALUE },
             )
         },
         heartRates = heartRates.mapNotNull { point ->

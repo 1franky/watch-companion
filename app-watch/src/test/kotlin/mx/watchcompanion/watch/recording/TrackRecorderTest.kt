@@ -141,4 +141,98 @@ class TrackRecorderTest {
         assertEquals(100, TrackRecorder.nearestHeartRate(samples, 0))
         assertNull(TrackRecorder.nearestHeartRate(samples, 12_000))
     }
+
+    @Test
+    fun laFcQueLlegaEnUnLotePosteriorAlDeSusPuntosSeAsociaAlCerrar() {
+        // WC-63: con la pantalla apagada Health Services entrega GPS y FC en lotes distintos y desfasados.
+        val recorder = recorder()
+        recorder.begin(t0)
+        recorder.append((1..60).map { TrackPoint(t0 + it * 1_000L, 19.4 + it * 1e-4, -99.1) }, emptyList())
+        recorder.append(emptyList(), (1..60).map { HeartRateSample(t0 + it * 1_000L + 300, 120 + it % 10) })
+
+        val hr = hrOf(recorder.finish(t0 + 61_000)!!.gpx!!)
+
+        assertEquals(60, hr.size)
+        assertEquals(121, hr.first())
+    }
+
+    @Test
+    fun laFcQueLlegaMuchoAntesQueSusPuntosTambienSeAsocia() {
+        val recorder = recorder()
+        recorder.begin(t0)
+        recorder.append(emptyList(), (1..120).map { HeartRateSample(t0 + it * 1_000L, 140) })
+        recorder.append((100..120).map { TrackPoint(t0 + it * 1_000L, 19.4 + it * 1e-4, -99.1) }, emptyList())
+
+        assertEquals(21, hrOf(recorder.finish(t0 + 121_000)!!.gpx!!).size)
+    }
+
+    @Test
+    fun unLoteDeFcRepetidoNoSeDuplicaYLasLecturasInvalidasSeDescartan() {
+        val recorder = recorder()
+        recorder.begin(t0)
+        val batch = listOf(HeartRateSample(t0 + 1_000, 100), HeartRateSample(t0 + 2_000, 0))
+        recorder.append(emptyList(), batch)
+        recorder.append(emptyList(), batch)
+
+        assertEquals(listOf("${t0 + 1_000},100"), File(root, "rec-1/hr.csv").readLines())
+    }
+
+    @Test
+    fun laAltitudNoDisponibleDeHealthServicesNoLlegaAlGpx() {
+        // Health Services marca la altitud ausente con Double.MAX_VALUE (WC-63).
+        val recorder = recorder()
+        recorder.begin(t0)
+        recorder.append(
+            listOf(
+                TrackPoint(t0 + 1_000, 19.4, -99.1, altitudeMeters = Double.MAX_VALUE),
+                TrackPoint(t0 + 2_000, 19.401, -99.1, altitudeMeters = 2_300.0),
+            ),
+            emptyList(),
+        )
+        val gpx = recorder.finish(t0 + 3_000)!!.gpx!!.readText()
+
+        assertEquals(1, Regex("<ele>").findAll(gpx).count())
+        assertTrue(gpx.contains("<ele>2300.0</ele>"))
+    }
+
+    @Test
+    fun elGpxIgnoraAltitudesImposiblesDeGrabacionesAnteriores() {
+        val gpx = GpxWriter.write(t0, listOf(TrackPoint(t0 + 1_000, 19.4, -99.1, altitudeMeters = Double.MAX_VALUE)))
+        assertFalse(gpx.contains("<ele>"))
+    }
+
+    @Test
+    fun unaGrabacionRecuperadaComoParcialTambienUneLaFc() {
+        recorder().apply {
+            begin(t0)
+            append(listOf(TrackPoint(t0 + 1_000, 19.4, -99.1), TrackPoint(t0 + 2_000, 19.401, -99.1)), emptyList())
+            append(emptyList(), listOf(HeartRateSample(t0 + 1_100, 130), HeartRateSample(t0 + 2_100, 131)))
+        }
+        // El reloj se apagó a media escritura de la FC.
+        File(root, "rec-1/hr.csv").appendText("${t0 + 3_000},13")
+
+        val recovered = TrackRecorder(root).recover().single()
+
+        assertEquals(RecordingStatus.PARTIAL, recovered.status)
+        assertEquals(listOf(130, 131), hrOf(recovered.gpx!!))
+    }
+
+    @Test
+    fun resumeNoRepiteLaFcYaGuardada() {
+        recorder().apply {
+            begin(t0)
+            append(emptyList(), listOf(HeartRateSample(t0 + 1_000, 100)))
+        }
+        val again = recorder()
+        again.resume()
+        again.append(emptyList(), listOf(HeartRateSample(t0 + 1_000, 100), HeartRateSample(t0 + 2_000, 101)))
+
+        assertEquals(2, File(root, "rec-1/hr.csv").readLines().size)
+    }
+
+    private fun hrOf(gpx: File): List<Int> {
+        val doc = DocumentBuilderFactory.newInstance().apply { isNamespaceAware = true }.newDocumentBuilder().parse(gpx)
+        val hr = doc.getElementsByTagNameNS("*", "hr")
+        return (0 until hr.length).map { hr.item(it).textContent.toInt() }
+    }
 }

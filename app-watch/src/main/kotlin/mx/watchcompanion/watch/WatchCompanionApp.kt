@@ -226,8 +226,8 @@ class WatchCompanionApp : Application(), LinkSessionOwner, RecordingTransferHand
 
     /** Grabaciones cerradas que esperan llegar al teléfono (WC-54). */
     val outbox: RecordingOutbox by lazy {
-        RecordingOutbox(recorder) { id, completeness, sha256, gpx ->
-            RecordingTransfer.offer(this, id, completeness, sha256, gpx)
+        RecordingOutbox(recorder) { id, completeness, sha256, gpx, offeredAt ->
+            RecordingTransfer.offer(this, id, completeness, sha256, gpx, offeredAt)
         }
     }
 

@@ -24,6 +24,7 @@ import androidx.health.services.client.resumeExercise
 import androidx.health.services.client.startExercise
 import java.time.Instant
 import java.util.concurrent.Executors
+import mx.watchcompanion.watch.recording.ElevationSample
 import mx.watchcompanion.watch.recording.HeartRateSample
 import mx.watchcompanion.watch.recording.TrackPoint
 
@@ -45,6 +46,9 @@ class HealthServicesBackend(
             DataType.LOCATION in capabilities.getExerciseTypeCapabilities(EXERCISE).supportedDataTypes
     }
 
+    private suspend fun supportsAbsoluteElevation(): Boolean =
+        DataType.ABSOLUTE_ELEVATION in client.getCapabilities().getExerciseTypeCapabilities(EXERCISE).supportedDataTypes
+
     // Falso positivo de lint: ExerciseTrackedStatus/ExerciseEndReason son constantes públicas documentadas, pero su
     // Companion lleva @RestrictTo en health-services-client 1.1.0.
     @SuppressLint("RestrictedApi")
@@ -65,10 +69,18 @@ class HealthServicesBackend(
     }
 
     override suspend fun start(withLocation: Boolean) {
+        // Modo A: sin GPS; el BSC100S graba la ruta y el reloj no pide ubicación (01 §3.1).
+        // Modo B: GPS del reloj para grabar su propio track (WC-53) y, si el reloj la ofrece, la altitud barométrica
+        // (WC-65): este reloj no da altitud en LOCATION.
+        val dataTypes = buildSet<DataType<*, *>> {
+            add(DataType.HEART_RATE_BPM)
+            if (withLocation) {
+                add(DataType.LOCATION)
+                if (supportsAbsoluteElevation()) add(DataType.ABSOLUTE_ELEVATION)
+            }
+        }
         val config = ExerciseConfig.builder(EXERCISE)
-            // Modo A: sin GPS; el BSC100S graba la ruta y el reloj no pide ubicación (01 §3.1).
-            // Modo B: GPS del reloj para grabar su propio track (WC-53).
-            .setDataTypes(if (withLocation) setOf(DataType.HEART_RATE_BPM, DataType.LOCATION) else setOf(DataType.HEART_RATE_BPM))
+            .setDataTypes(dataTypes)
             .setIsGpsEnabled(withLocation)
             // Sin auto-pausa en ningún modo por ahora (WC-59): en el modo B se decidirá con los datos de WC-57.
             .setIsAutoPauseAndResumeEnabled(false)
@@ -149,6 +161,9 @@ internal fun ExerciseUpdate.toSnapshot(boot: Instant): ExerciseSnapshot {
         },
         heartRates = heartRates.mapNotNull { point ->
             Math.round(point.value).toInt().takeIf { it > 0 }?.let { HeartRateSample(point.getTimeInstant(boot).toEpochMilli(), it) }
+        },
+        elevations = latestMetrics.getData(DataType.ABSOLUTE_ELEVATION).map { point ->
+            ElevationSample(point.getTimeInstant(boot).toEpochMilli(), point.value)
         },
     )
 }

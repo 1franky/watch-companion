@@ -118,7 +118,7 @@ Los mensajes se definen en `core/phone-communication` (`Envelope`, `Payload`, `P
 
 ### Archivos: grabaciones del modo B (WC-54)
 
-Un archivo no viaja como mensaje (catálogo cerrado y límite de tamaño). El reloj publica un *data item* `/wc/recording/<uuid>` con el GPX como *Asset* y los campos `schema`, `clientRecordingId`, `completeness` y `sha256` (`RecordingTransfer`, en `core:data-layer`). Google Play services lo entrega cuando hay enlace, aunque alguna app esté cerrada. El teléfono guarda el archivo, verifica el SHA-256 y **borra el data item**: ese borrado es el acuse, y el reloj borra entonces su copia. La subida a Velora es aparte, con WorkManager.
+Un archivo no viaja como mensaje (catálogo cerrado y límite de tamaño). El reloj publica un *data item* `/wc/recording/<uuid>` con el GPX como *Asset* y los campos `schema`, `clientRecordingId`, `completeness`, `sha256` y `offeredAt` (`RecordingTransfer`, en `core:data-layer`). Google Play services lo entrega cuando hay enlace, aunque alguna app esté cerrada. El teléfono guarda el archivo, verifica el SHA-256 y **borra el data item**: ese borrado es el acuse, y el reloj borra entonces su copia. Si el acuse se pierde, el reloj la reofrece al abrir la app con otro `offeredAt` (si no, publicar lo mismo no es un cambio y no vuelve a viajar), y el teléfono, idempotente, da el acuse otra vez; cada recepción y acuse queda en el diagnóstico (`recording.receive`, `recording.accept`, WC-66). La subida a Velora es aparte, con WorkManager.
 
 ### Sobre común
 

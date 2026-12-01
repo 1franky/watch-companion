@@ -20,8 +20,8 @@ import kotlinx.coroutines.tasks.await
  * archivo y verificó su SHA-256, **borra el data item**, y ese borrado le llega al reloj como acuse: entonces borra su
  * copia. Como en todo el `/wc/`, la Data Layer solo entrega a la app con el mismo applicationId y firma.
  *
- * Campos del data item (versión [SCHEMA]): `schema`, `clientRecordingId`, `completeness`, `sha256` y el asset `gpx`. Sin
- * datos personales fuera del archivo.
+ * Campos del data item (versión [SCHEMA]): `schema`, `clientRecordingId`, `completeness`, `sha256`, `offeredAt` (WC-66,
+ * el teléfono no lo lee) y el asset `gpx`. Sin datos personales fuera del archivo.
  */
 object RecordingTransfer {
     const val PATH_PREFIX = "/wc/recording/"
@@ -32,20 +32,24 @@ object RecordingTransfer {
     private const val KEY_COMPLETENESS = "completeness"
     private const val KEY_SHA256 = "sha256"
     private const val KEY_GPX = "gpx"
+    private const val KEY_OFFERED_AT = "offeredAt"
 
     /** Una grabación ofrecida por el reloj, tal como la recibe el teléfono. */
     data class Offered(val uri: Uri, val clientRecordingId: String, val completeness: String, val sha256: String)
 
     /**
-     * Reloj: publica (o vuelve a publicar, sin efecto si no cambió) la grabación [id]. Urgente para que no espere a
-     * la siguiente ventana de sincronización.
+     * Reloj: publica la grabación [id]. Urgente para que no espere a la siguiente ventana de sincronización.
+     *
+     * [offeredAt] hace que una nueva oferta sea un cambio aunque el GPX sea el mismo (WC-66): sin él, si el acuse se
+     * perdió, publicar otra vez no tiene efecto y el teléfono nunca la vuelve a recibir. Con la misma marca, sí es un no-op.
      */
-    suspend fun offer(context: Context, id: String, completeness: String, sha256: String, gpx: File) {
+    suspend fun offer(context: Context, id: String, completeness: String, sha256: String, gpx: File, offeredAt: Long) {
         val request = PutDataMapRequest.create(PATH_PREFIX + id).apply {
             dataMap.putInt(KEY_SCHEMA, SCHEMA)
             dataMap.putString(KEY_ID, id)
             dataMap.putString(KEY_COMPLETENESS, completeness)
             dataMap.putString(KEY_SHA256, sha256)
+            dataMap.putLong(KEY_OFFERED_AT, offeredAt)
             dataMap.putAsset(KEY_GPX, Asset.createFromBytes(gpx.readBytes()))
         }.asPutDataRequest().setUrgent()
         Wearable.getDataClient(context.applicationContext).putDataItem(request).await()

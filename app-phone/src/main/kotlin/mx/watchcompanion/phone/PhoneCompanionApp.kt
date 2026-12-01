@@ -29,6 +29,7 @@ import mx.watchcompanion.core.diagnostics.DiagnosticEvent
 import mx.watchcompanion.core.diagnostics.DiagnosticModule
 import mx.watchcompanion.core.diagnostics.Outcome
 import mx.watchcompanion.phone.recordings.RecordingInbox
+import mx.watchcompanion.phone.recordings.RecordingReceiver
 import mx.watchcompanion.phone.recordings.RecordingUploadWorker
 import mx.watchcompanion.phone.recordings.RecordingUploader
 import mx.watchcompanion.phone.recordings.VeloraSecondaryRecordings
@@ -195,21 +196,21 @@ class PhoneCompanionApp : Application(), LinkSessionOwner, RecordingTransferHand
         }
     }
 
+    /** Guarda, verifica y da el acuse de lo que ofrece el reloj, dejando rastro en el diagnóstico (WC-66). */
+    private val recordingReceiver: RecordingReceiver by lazy { RecordingReceiver(recordingInbox, diagnostics) }
+
     /**
-     * El reloj ofrece una grabación (modo B): se guarda, se verifica su SHA-256 y solo entonces se da el acuse, que le
-     * permite al reloj borrar su copia. La subida a Velora va aparte, con WorkManager.
+     * El reloj ofrece una grabación (modo B): [RecordingReceiver] la guarda, verifica su SHA-256 y da el acuse. La
+     * subida a Velora va aparte, con WorkManager, aunque el acuse haya fallado.
      */
     override suspend fun onRecordingOffered(event: DataEvent) {
         val offered = RecordingTransfer.parse(event) ?: return
-        val saved = RecordingTransfer.open(this, event).use {
-            recordingInbox.receive(offered.clientRecordingId, offered.completeness, offered.sha256, it)
-        }
-        if (!saved) {
-            diagnostics.record(DiagnosticModule.LINK, "recording.receive", DiagnosticEvent.newCorrelationId(), Outcome.ERROR, "SHA256_MISMATCH", 0)
-            return
-        }
-        RecordingTransfer.accept(this, offered.uri)
-        RecordingUploadWorker.enqueue(this)
+        val saved = recordingReceiver.receive(
+            offered,
+            open = { RecordingTransfer.open(this, event) },
+            accept = { RecordingTransfer.accept(this, offered.uri) },
+        )
+        if (saved) RecordingUploadWorker.enqueue(this)
     }
 
     /** Sesión propia de Nexora (WC-37): su refresh token va cifrado con su propia llave, aparte del de Velora. */

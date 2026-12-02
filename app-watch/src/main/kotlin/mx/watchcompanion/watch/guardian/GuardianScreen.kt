@@ -121,6 +121,12 @@ private fun eventText(event: GuardianEvent): String = when (event.kind) {
         Outcome.EXPIRED -> stringResource(R.string.guardian_event_unconfirmed)
         else -> stringResource(R.string.guardian_event_lock_failed, event.code ?: event.outcome?.name ?: "?")
     }
+    GuardianEvent.Kind.SLEEP_LOCK -> when {
+        event.code == SleepLock.SKIPPED_EXERCISE -> stringResource(R.string.guardian_event_sleep_exercise)
+        event.outcome == Outcome.LOCKED -> stringResource(R.string.guardian_event_sleep_locked)
+        event.outcome == Outcome.EXPIRED -> stringResource(R.string.guardian_event_sleep_unconfirmed)
+        else -> stringResource(R.string.guardian_event_sleep_failed, event.code ?: event.outcome?.name ?: "?")
+    }
 }
 
 private val WHEN = DateTimeFormatter.ofPattern("d MMM HH:mm", Locale.forLanguageTag("es-MX"))

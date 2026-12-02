@@ -75,6 +75,7 @@ import mx.watchcompanion.watch.live.LiveMetricsState
  * @param disconnectDelay plazo del aviso de desconexión en minutos, o `null` si está apagado (WC-45).
  * @param awaySince desde cuándo no está el teléfono cerca, solo si ya se avisó.
  * @param guardianEnabled Guardian activo (WC-47); desactivado solo queda el botón para activarlo.
+ * @param sleepLock bloqueo del teléfono al dormir encendido (WC-67); [onSleepLock] lo alterna.
  * @param phoneLock en qué va el bloqueo del teléfono pedido desde aquí (WC-44); solo dice «bloqueado» si el teléfono
  *   lo confirmó.
  * @param pendingRecordings grabaciones del modo B que siguen en el reloj esperando al teléfono (WC-54).
@@ -106,6 +107,8 @@ fun SummaryScreen(
     guardianEnabled: Boolean = true,
     onGuardianEnabled: (Boolean) -> Unit = {},
     onGuardianHistory: () -> Unit = {},
+    sleepLock: Boolean = false,
+    onSleepLock: () -> Unit = {},
     zoneId: ZoneId = ZoneId.systemDefault(),
 ) {
     MaterialTheme {
@@ -178,6 +181,11 @@ fun SummaryScreen(
                 ModuleRow(title = stringResource(R.string.module_velora), status = velora, onAction = onVeloraAction)
                 if (guardianEnabled) {
                     GuardianSection(disconnectDelay, onDisconnectDelay, awaySince, phoneLock, onLockPhone, zoneId, primary, secondary)
+                    // Bloqueo al dormir (WC-67): sin preguntar; por eso se explica mientras está encendido.
+                    OutlinedButton(onClick = onSleepLock) {
+                        Text(stringResource(if (sleepLock) R.string.guardian_sleep_on else R.string.guardian_sleep_off))
+                    }
+                    if (sleepLock) Text(stringResource(R.string.guardian_sleep_hint), color = secondary, textAlign = TextAlign.Center, style = MaterialTheme.typography.bodySmall)
                     FilledTonalButton(onClick = onGuardianHistory) { Text(stringResource(R.string.guardian_history_open)) }
                     // Un toque (WC-47): apaga el aviso y esconde el bloqueo; el historial se conserva.
                     OutlinedButton(onClick = { onGuardianEnabled(false) }) { Text(stringResource(R.string.guardian_disable)) }

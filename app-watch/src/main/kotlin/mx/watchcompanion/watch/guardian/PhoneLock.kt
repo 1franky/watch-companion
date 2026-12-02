@@ -15,11 +15,14 @@ import mx.watchcompanion.core.communication.GuardianCommandResult.Outcome
 sealed interface PhoneLockState {
     data object Idle : PhoneLockState
 
-    data class Sending(val commandId: String) : PhoneLockState
+    data class Sending(val commandId: String, val trigger: LockTrigger = LockTrigger.MANUAL) : PhoneLockState
 
     /** Lo que respondió el teléfono, o lo que el reloj concluyó sin respuesta ([Outcome.EXPIRED], `NO_PHONE`). */
-    data class Done(val result: GuardianCommandResult, val at: Long) : PhoneLockState
+    data class Done(val result: GuardianCommandResult, val at: Long, val trigger: LockTrigger = LockTrigger.MANUAL) : PhoneLockState
 }
+
+/** Quién pidió el bloqueo: el usuario con un toque (WC-44) o la señal de sueño (WC-67). */
+enum class LockTrigger { MANUAL, SLEEP }
 
 /**
  * Bloqueo manual del teléfono desde el reloj (WC-44, 04 §3). Manda una [GuardianCommand] sensible y espera la
@@ -39,14 +42,17 @@ class PhoneLock(
 
     private var pending: Pair<String, CompletableDeferred<GuardianCommandResult>>? = null
 
-    /** Pide el bloqueo y espera la respuesta. Un segundo toque mientras se espera no manda otra orden. */
-    suspend fun lock() {
+    /**
+     * Pide el bloqueo y espera la respuesta. Un segundo pedido mientras se espera no manda otra orden y devuelve `null`;
+     * si no, devuelve el resultado que quedó en [state].
+     */
+    suspend fun lock(trigger: LockTrigger = LockTrigger.MANUAL): GuardianCommandResult? {
         val id = newId()
         val reply = CompletableDeferred<GuardianCommandResult>()
         synchronized(this) {
-            if (_state.value is PhoneLockState.Sending) return
+            if (_state.value is PhoneLockState.Sending) return null
             pending = id to reply
-            _state.value = PhoneLockState.Sending(id)
+            _state.value = PhoneLockState.Sending(id, trigger)
         }
         val sent = send(GuardianCommand(id, GuardianCommand.Action.LOCK))
         val result = if (!sent) {
@@ -57,7 +63,8 @@ class PhoneLock(
                 ?: (if (reply.isCompleted) reply.await() else null)
                 ?: GuardianCommandResult(id, Outcome.EXPIRED)
         }
-        _state.value = PhoneLockState.Done(result, clock())
+        _state.value = PhoneLockState.Done(result, clock(), trigger)
+        return result
     }
 
     /** Respuesta del teléfono. Solo cuenta la de la última orden; una confirmación tardía corrige el «sin confirmación». */
@@ -66,7 +73,7 @@ class PhoneLock(
         if (result.commandId != id) return
         reply.complete(result)
         _state.update { current ->
-            if (current is PhoneLockState.Done && current.result.commandId == id && current.result != result) PhoneLockState.Done(result, clock()) else current
+            if (current is PhoneLockState.Done && current.result.commandId == id && current.result != result) current.copy(result = result, at = clock()) else current
         }
     }
 

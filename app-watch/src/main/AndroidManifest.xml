@@ -19,6 +19,10 @@
     <!-- Notificación del servicio de métricas, que lleva la Ongoing Activity (WC-58). Se pide al iniciar métricas;
          es opcional: sin ella no hay ícono en la esfera, pero la sesión funciona. -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Bloqueo al dormir (WC-67): estado «dormido» de Health Services. Se pide solo al encender la opción. -->
+    <uses-permission android:name="android.permission.ACTIVITY_RECOGNITION" />
+    <!-- Health Services no conserva el listener pasivo tras reiniciar: se vuelve a registrar al arrancar. -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
     <application
         android:name=".WatchCompanionApp"
@@ -55,6 +59,24 @@
                     android:scheme="wear" />
             </intent-filter>
         </service>
+
+        <!-- Bloqueo al dormir (WC-67): solo Health Services puede enlazarlo (permiso de sistema). -->
+        <service
+            android:name=".guardian.SleepLockService"
+            android:exported="true"
+            android:permission="com.google.android.wearable.healthservices.permission.PASSIVE_DATA_BINDING">
+            <intent-filter>
+                <action android:name="hs.passivelistener.BIND" />
+            </intent-filter>
+        </service>
+
+        <receiver
+            android:name=".guardian.SleepLockBootReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+            </intent-filter>
+        </receiver>
 
         <activity
             android:name=".MainActivity"

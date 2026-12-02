@@ -36,6 +36,11 @@ import mx.watchcompanion.watch.guardian.GuardianCommandWaiter
 import mx.watchcompanion.watch.guardian.GuardianEvent
 import mx.watchcompanion.watch.guardian.GuardianHistory
 import mx.watchcompanion.watch.guardian.GuardianModule
+import mx.watchcompanion.watch.guardian.HealthServicesSleepSignal
+import mx.watchcompanion.watch.guardian.LockTrigger
+import mx.watchcompanion.watch.guardian.SharedPreferencesSleepLockStore
+import mx.watchcompanion.watch.guardian.SleepLock
+import mx.watchcompanion.watch.guardian.SleepLockNotifier
 import mx.watchcompanion.watch.guardian.SharedPreferencesGuardianSettings
 import mx.watchcompanion.core.communication.GuardianCommand
 import mx.watchcompanion.watch.guardian.NotificationDisconnectAlerter
@@ -147,6 +152,8 @@ class WatchCompanionApp : Application(), LinkSessionOwner, RecordingTransferHand
 
     private val guardianSettings by lazy { SharedPreferencesGuardianSettings(this) }
 
+    private val sleepLockNotifier by lazy { SleepLockNotifier(this) }
+
     /** Historial local de Guardian (WC-47), fuera del respaldo; sin datos de salud ni ubicación. */
     val guardianHistory: GuardianHistory by lazy {
         GuardianHistory(File(noBackupFilesDir, "guardian-historial.json"), retentionDays = { guardianSettings.retentionDays })
@@ -155,6 +162,25 @@ class WatchCompanionApp : Application(), LinkSessionOwner, RecordingTransferHand
     /** Guardian como módulo (WC-47): desactivar con un toque; revocar quita el administrador del teléfono y borra lo local. */
     val guardian: GuardianModule by lazy {
         GuardianModule(guardianSettings, guardianHistory, disconnectMonitor) { guardianCommands.request(GuardianCommand.Action.REVOKE) }
+    }
+
+    /**
+     * Bloqueo del teléfono al dormir (WC-67): sin preguntar, con el mismo bloqueo de WC-44. Apagado por omisión; se
+     * apaga también al desactivar o revocar Guardian.
+     */
+    val sleepLock: SleepLock by lazy {
+        SleepLock(
+            store = SharedPreferencesSleepLockStore(this),
+            signal = HealthServicesSleepSignal(this),
+            guardianEnabled = { guardian.enabled.value },
+            exercising = { liveMetrics.state.value.let { it is LiveMetricsState.Active || it == LiveMetricsState.Starting } },
+            lock = { phoneLock.lock(LockTrigger.SLEEP) },
+            record = { guardian.record(it) },
+        )
+    }
+
+    fun setSleepLock(on: Boolean) {
+        appScope.launch { sleepLock.setEnabled(on) }
     }
 
     fun revokeGuardian() {
@@ -166,7 +192,9 @@ class WatchCompanionApp : Application(), LinkSessionOwner, RecordingTransferHand
     }
 
     override fun onPeerReachability(capability: String, nearby: Boolean) {
-        if (capability == Capabilities.PHONE_APP) disconnectMonitor.onReachability(nearby)
+        if (capability != Capabilities.PHONE_APP) return
+        disconnectMonitor.onReachability(nearby)
+        if (nearby) appScope.launch { sleepLock.onPhoneBack() }
     }
 
     /** Cambia el plazo del aviso y, si quedó activo, mira enseguida si el teléfono está cerca. */
@@ -184,9 +212,15 @@ class WatchCompanionApp : Application(), LinkSessionOwner, RecordingTransferHand
             phoneLock.state.collect { state ->
                 if (state is PhoneLockState.Done) {
                     val result = state.result
-                    guardian.record(GuardianEvent(state.at, GuardianEvent.Kind.LOCK, result.outcome, result.errorCode, ref = result.commandId))
+                    val kind = if (state.trigger == LockTrigger.SLEEP) GuardianEvent.Kind.SLEEP_LOCK else GuardianEvent.Kind.LOCK
+                    guardian.record(GuardianEvent(state.at, kind, result.outcome, result.errorCode, ref = result.commandId))
+                    if (state.trigger == LockTrigger.SLEEP) sleepLockNotifier.notify(state)
                 }
             }
+        }
+        // Bloqueo al dormir (WC-67): sigue a Guardian. Desactivarlo o revocarlo apaga la opción y quita el listener.
+        appScope.launch {
+            guardian.enabled.collect { on -> if (on) sleepLock.sync() else if (sleepLock.enabled.value) sleepLock.setEnabled(false) }
         }
         // Aviso de desconexión (WC-45): al arrancar se pone al día con el estado real del teléfono.
         appScope.launch {

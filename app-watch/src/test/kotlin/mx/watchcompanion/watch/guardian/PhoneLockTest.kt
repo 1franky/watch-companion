@@ -96,4 +96,17 @@ class PhoneLockTest {
         job.join()
         assertEquals(Outcome.UNAVAILABLE, (lock.state.value as PhoneLockState.Done).result.outcome)
     }
+
+    @Test
+    fun elBloqueoPorSuenoConservaSuOrigenConUnaConfirmacionTardia() = runTest {
+        val lock = lock { testScheduler.currentTime }
+        val result = lock.lock(LockTrigger.SLEEP)
+        assertEquals(Outcome.EXPIRED, result?.outcome)
+
+        lock.onResult(GuardianCommandResult(sent.single().commandId, Outcome.LOCKED))
+
+        val done = lock.state.value as PhoneLockState.Done
+        assertEquals(LockTrigger.SLEEP, done.trigger)
+        assertEquals(Outcome.LOCKED, done.result.outcome)
+    }
 }

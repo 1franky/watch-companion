@@ -4,7 +4,7 @@
 
 Crear un módulo que use eventos del Galaxy Watch Ultra para activar automatizaciones autorizadas en el S26 Ultra.
 
-No prometer bloqueo automático basado únicamente en la detección de sueño: los sensores pueden producir falsos positivos y Android limita acciones privilegiadas.
+La detección de sueño puede producir falsos positivos. Desde WC-67 el usuario eligió que, con la opción encendida, el reloj bloquee el teléfono al detectar sueño **sin preguntar** (§4); está apagada por omisión.
 
 ## 2. Casos de uso
 
@@ -115,9 +115,18 @@ Prototipo solo de depuración (`app-watch/src/debug/`, `SleepSpike.kt`): un `Pas
 - **Sin confianza ni detalle:** solo el estado y la hora del cambio; no hay nivel de confianza ni fases.
 - **Una sola noche, sin referencia exacta** de la hora real en que se durmió: basta para saber que existe y su orden de retraso, no para medir falsos positivos (siestas, reposo en sofá).
 
-**Conclusión:** sirve para una política **solo de sugerencia**: al llegar `ASLEEP`, el reloj puede ofrecer bloquear el teléfono (una notificación con un toque que usa el bloqueo de WC-44), nunca bloquear solo. Con 16 min de retraso y sin confianza, un bloqueo automático no aporta seguridad real y sí puede bloquear en falso; además `04` §4 ya exige condiciones adicionales que esta señal no da. La política de sugerencia queda como mejora futura, sin tarjeta abierta hasta que se pida; antes conviene registrar varias noches y alguna siesta.
+**Conclusión de WC-46:** sirve para una política **solo de sugerencia** (una notificación con un toque que usa el bloqueo de WC-44). Con 16 min de retraso y sin confianza, un bloqueo automático no aporta seguridad real y sí puede bloquear en falso.
 
-**Cómo repetir:** `./gradlew :app-watch:installDebug`, luego `adb shell am start -n mx.watchcompanion/mx.watchcompanion.watch.spike.SleepSpikeActivity` y en la pantalla conceder el permiso y registrar; dormir con el reloj puesto y leer con `adb shell run-as mx.watchcompanion cat files/spike-sueno.txt`. Para terminar, botón **4. Dejar de escuchar**. El prototipo no va en la versión de producción.
+### Decisión del usuario (WC-67, 2 dic 2026): bloquear sin preguntar
+
+Tras dos noches con el teléfono desbloqueado, el usuario pidió que el reloj **bloquee el teléfono sin preguntar** al detectar sueño, **aunque el teléfono se esté usando**. Reemplaza la conclusión de WC-46 y, para esta opción, la exigencia de «condiciones adicionales» de arriba. Los riesgos se aceptan a sabiendas: llega ~16 min tarde, no hay nivel de confianza y puede bloquear en falso (siesta, reposo); desbloquear pide el PIN.
+
+- **Opción:** Resumen → Guardian → «Bloquear al dormir», apagada por omisión. Al encenderla se pide `ACTIVITY_RECOGNITION` (sin él no se enciende) y, opcional, notificaciones. Desactivar o revocar Guardian la apaga y quita el listener.
+- **Señal:** `SleepLockService`, un `PassiveListenerService` de Health Services con `setShouldUserActivityInfoBeRequested(true)` (el del prototipo de WC-46, que se retiró: Health Services admite un solo listener por app). Se vuelve a registrar al reiniciar el reloj (`SleepLockBootReceiver`).
+- **Política (`SleepLock`):** al llegar `USER_ACTIVITY_ASLEEP` manda la misma `GuardianCommand(LOCK)` de WC-44, con su `nonce`, caducidad y respuesta real. Un bloqueo por episodio (un «dormido» repetido sin despertar en medio no manda otra orden); los cambios con hora anterior al último aceptado se ignoran, así que un «dormido» atrasado que llega después del despertar no bloquea. Con una sesión de métricas o grabación en curso no bloquea y lo anota. Sin teléfono al alcance (`NO_PHONE`) reintenta una sola vez cuando el teléfono vuelve, si sigue dormido.
+- **Proceso:** el servicio no espera la respuesta; pasa cada cambio a WorkManager (`SleepStateWorker`, en serie), que mantiene vivo el proceso los ~35 s que puede tardar la confirmación.
+- **Resultado:** evento «Bloqueo por sueño» (`SLEEP_LOCK`) en el historial con el resultado real, y una notificación sin sonido ni vibración en el reloj. No se guarda más dato de salud que la hora del evento.
+- **Pendiente:** prueba en dispositivo de una noche real (`10`).
 
 ## 5. Máquina de estados
 
@@ -126,7 +135,7 @@ stateDiagram-v2
   [*] --> Armed
   Armed --> PossibleSleep: Señal de sueño
   PossibleSleep --> Armed: Señal descartada
-  PossibleSleep --> LockRequested: Política satisfecha
+  PossibleSleep --> LockRequested: Opción encendida y sin actividad en curso
   LockRequested --> Locked: Confirmación del teléfono
   LockRequested --> Failed: Acción no permitida/falla
   Locked --> Armed: Usuario desbloquea y rearma

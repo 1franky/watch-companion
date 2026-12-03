@@ -37,6 +37,12 @@ data class GuardianEvent(
 
         /** El teléfono volvió después de un aviso. */
         PHONE_BACK,
+
+        /**
+         * Bloqueo por sueño (WC-67), con el resultado real del teléfono. Sin [outcome] y con [code] cuando no se mandó
+         * la orden (p. ej. [SleepLock.SKIPPED_EXERCISE]).
+         */
+        SLEEP_LOCK,
     }
 }
 

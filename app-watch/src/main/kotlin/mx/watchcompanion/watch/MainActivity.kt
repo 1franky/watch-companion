@@ -89,6 +89,7 @@ class MainActivity : ComponentActivity() {
             val guardianRetention by guardian.retentionDays.collectAsStateWithLifecycle()
             val guardianRevoke by guardian.revoke.collectAsStateWithLifecycle()
             val guardianEvents by (application as WatchCompanionApp).guardianHistory.events.collectAsStateWithLifecycle()
+            val sleepLock by (application as WatchCompanionApp).sleepLock.enabled.collectAsStateWithLifecycle()
             // Con una sesión en curso, la app abre directamente en Métricas.
             var screen by rememberSaveable { mutableStateOf(Screen.SUMMARY) }
             val scope = rememberCoroutineScope()
@@ -132,6 +133,24 @@ class MainActivity : ComponentActivity() {
                 (application as WatchCompanionApp).setDisconnectDelay(next)
                 if (next != null && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
                     requestGuardianNotifications.launch(Manifest.permission.POST_NOTIFICATIONS)
+                }
+            }
+            // Bloqueo al dormir (WC-67): sin ACTIVITY_RECOGNITION no hay señal de sueño y la opción no se enciende. Las
+            // notificaciones son opcionales: sin ellas el resultado queda solo en el historial.
+            val requestSleepLock = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
+                if (result[Manifest.permission.ACTIVITY_RECOGNITION] == true ||
+                    checkSelfPermission(Manifest.permission.ACTIVITY_RECOGNITION) == PackageManager.PERMISSION_GRANTED
+                ) {
+                    (application as WatchCompanionApp).setSleepLock(true)
+                }
+            }
+            val toggleSleepLock = {
+                if (sleepLock) {
+                    (application as WatchCompanionApp).setSleepLock(false)
+                } else {
+                    val missing = listOf(Manifest.permission.ACTIVITY_RECOGNITION, Manifest.permission.POST_NOTIFICATIONS)
+                        .filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
+                    if (missing.isEmpty()) (application as WatchCompanionApp).setSleepLock(true) else requestSleepLock.launch(missing.toTypedArray())
                 }
             }
             LaunchedEffect(Unit) { session.refresh() }
@@ -214,6 +233,8 @@ class MainActivity : ComponentActivity() {
                 guardianEnabled = guardianEnabled,
                 onGuardianEnabled = { guardian.setEnabled(it) },
                 onGuardianHistory = { screen = Screen.GUARDIAN },
+                sleepLock = sleepLock,
+                onSleepLock = toggleSleepLock,
                 pendingRecordings = pendingRecordings,
                 live = liveState,
                 onLive = {

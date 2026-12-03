@@ -230,6 +230,107 @@ class TrackRecorderTest {
         assertEquals(2, File(root, "rec-1/hr.csv").readLines().size)
     }
 
+    // --- WC-65: altitud barométrica en su propio diario, unida al cerrar ---
+
+    @Test
+    fun laAltitudBarometricaQueLlegaEnOtroLoteSeUneAlCerrar() {
+        val recorder = recorder()
+        recorder.begin(t0)
+        recorder.append(emptyList(), emptyList(), listOf(ElevationSample(t0 + 900, 2_240.0)))
+        recorder.append(
+            listOf(TrackPoint(t0 + 1_000, 19.4, -99.1), TrackPoint(t0 + 2_000, 19.401, -99.1)),
+            emptyList(),
+        )
+        recorder.append(emptyList(), emptyList(), listOf(ElevationSample(t0 + 2_100, 2_241.5)))
+
+        assertEquals(listOf(2_240.0, 2_241.5), eleOf(recorder.finish(t0 + 3_000)!!.gpx!!))
+    }
+
+    @Test
+    fun laBarometricaGanaALaDelGpsYSinLecturaCercanaSeQuedaLaDelGps() {
+        val recorder = recorder()
+        recorder.begin(t0)
+        recorder.append(
+            listOf(
+                TrackPoint(t0 + 1_000, 19.4, -99.1, altitudeMeters = 2_300.0),
+                TrackPoint(t0 + 60_000, 19.401, -99.1, altitudeMeters = 2_310.0),
+            ),
+            emptyList(),
+            listOf(ElevationSample(t0 + 1_500, 2_245.0)),
+        )
+
+        assertEquals(listOf(2_245.0, 2_310.0), eleOf(recorder.finish(t0 + 61_000)!!.gpx!!))
+    }
+
+    @Test
+    fun unaLecturaFueraDeLaVentanaNoSeAsocia() {
+        val recorder = recorder()
+        recorder.begin(t0)
+        recorder.append(
+            listOf(TrackPoint(t0 + 1_000, 19.4, -99.1)),
+            emptyList(),
+            listOf(ElevationSample(t0 + 1_000 + TrackRecorder.ELEVATION_MATCH_WINDOW_MS + 1, 2_245.0)),
+        )
+
+        assertTrue(eleOf(recorder.finish(t0 + 20_000)!!.gpx!!).isEmpty())
+    }
+
+    @Test
+    fun lecturasRepetidasFueraDeOrdenOImposiblesSeDescartan() {
+        val recorder = recorder()
+        val id = recorder.begin(t0)
+        val lote = listOf(ElevationSample(t0 + 1_000, 2_240.0), ElevationSample(t0 + 2_000, Double.MAX_VALUE))
+        recorder.append(emptyList(), emptyList(), lote)
+        recorder.append(emptyList(), emptyList(), lote + ElevationSample(t0 + 500, 2_100.0) + ElevationSample(t0 + 3_000, Double.NaN))
+
+        assertEquals(listOf("${t0 + 1_000},2240.0"), File(root, "$id/elevation.csv").readLines())
+    }
+
+    @Test
+    fun unaGrabacionRecuperadaComoParcialTambienUneLaAltitud() {
+        val recorder = recorder()
+        recorder.begin(t0)
+        recorder.append(listOf(TrackPoint(t0 + 1_000, 19.4, -99.1)), emptyList(), listOf(ElevationSample(t0 + 1_200, 2_250.0)))
+
+        val recovered = recorder().recover().single()
+
+        assertEquals(listOf(2_250.0), eleOf(recovered.gpx!!))
+    }
+
+    @Test
+    fun resumeNoRepiteLaAltitudYaGuardada() {
+        val first = recorder()
+        val id = first.begin(t0)
+        first.append(emptyList(), emptyList(), listOf(ElevationSample(t0 + 1_000, 2_240.0)))
+
+        val second = recorder()
+        second.resume()
+        second.append(emptyList(), emptyList(), listOf(ElevationSample(t0 + 1_000, 2_240.0), ElevationSample(t0 + 2_000, 2_241.0)))
+
+        assertEquals(2, File(root, "$id/elevation.csv").readLines().size)
+    }
+
+    @Test
+    fun laAltitudNoTocaLaFc() {
+        val recorder = recorder()
+        recorder.begin(t0)
+        recorder.append(
+            listOf(TrackPoint(t0 + 1_000, 19.4, -99.1)),
+            listOf(HeartRateSample(t0 + 1_100, 130)),
+            listOf(ElevationSample(t0 + 1_200, 2_240.0)),
+        )
+        val gpx = recorder.finish(t0 + 2_000)!!.gpx!!
+
+        assertEquals(listOf(130), hrOf(gpx))
+        assertEquals(listOf(2_240.0), eleOf(gpx))
+    }
+
+    private fun eleOf(gpx: File): List<Double> {
+        val doc = DocumentBuilderFactory.newInstance().apply { isNamespaceAware = true }.newDocumentBuilder().parse(gpx)
+        val ele = doc.getElementsByTagNameNS("*", "ele")
+        return (0 until ele.length).map { ele.item(it).textContent.toDouble() }
+    }
+
     private fun hrOf(gpx: File): List<Int> {
         val doc = DocumentBuilderFactory.newInstance().apply { isNamespaceAware = true }.newDocumentBuilder().parse(gpx)
         val hr = doc.getElementsByTagNameNS("*", "hr")

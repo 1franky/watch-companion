@@ -7,6 +7,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import mx.watchcompanion.watch.recording.ElevationSample
 import mx.watchcompanion.watch.recording.HeartRateSample
 import mx.watchcompanion.watch.recording.RecordingProgress
 import mx.watchcompanion.watch.recording.RecordingSummary
@@ -82,6 +83,8 @@ data class ExerciseSnapshot(
     val locations: List<TrackPoint> = emptyList(),
     /** Todas las lecturas de FC del lote, con su hora, para asociarlas a los puntos GPS. */
     val heartRates: List<HeartRateSample> = emptyList(),
+    /** Altitud barométrica del lote (WC-65), con su hora; vacía si el reloj no la ofrece o no se pidió. */
+    val elevations: List<ElevationSample> = emptyList(),
 ) {
     enum class Phase { PREPARING, ACTIVE, PAUSED, ENDING, ENDED }
 }
@@ -247,7 +250,7 @@ class LiveMetricsSession(
             finish(snapshot)
             return
         }
-        if (mode == SessionMode.RECORDING) recorder?.append(snapshot.locations, snapshot.heartRates)
+        if (mode == SessionMode.RECORDING) recorder?.append(snapshot.locations, snapshot.heartRates, snapshot.elevations)
         _state.update { current ->
             val base = current as? LiveMetricsState.Active
                 ?: active(HeartRateAvailability.UNKNOWN, ActiveDuration.ZERO, paused = false)
@@ -268,7 +271,7 @@ class LiveMetricsSession(
         val activeMs = snapshot.duration?.activeMs ?: last?.duration?.activeMs ?: 0
         val saved = if (mode == SessionMode.RECORDING) {
             // Los últimos puntos pueden venir en la misma actualización que el fin.
-            recorder?.append(snapshot.locations, snapshot.heartRates)
+            recorder?.append(snapshot.locations, snapshot.heartRates, snapshot.elevations)
             recorder?.finish(clock())
         } else {
             null

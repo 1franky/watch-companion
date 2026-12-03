@@ -24,6 +24,9 @@ data class TrackPoint(
 /** Lectura de frecuencia cardíaca con su hora, para asociarla al punto GPS más cercano. */
 data class HeartRateSample(val timeEpochMs: Long, val bpm: Int)
 
+/** Altitud barométrica (Health Services `ABSOLUTE_ELEVATION`) con su hora, para asociarla al punto GPS más cercano. */
+data class ElevationSample(val timeEpochMs: Long, val meters: Double)
+
 /** Avance de la grabación en curso. */
 data class RecordingProgress(val points: Int, val distanceMeters: Double)
 
@@ -62,6 +65,8 @@ data class RecordingSummary(
  *   media escritura, la última línea queda cortada y se descarta al leer: se pierde como mucho el último lote.
  * - `hr.csv`: diario aparte de las lecturas de FC (WC-63), con las mismas garantías. La FC y el GPS llegan en lotes
  *   distintos y desfasados (sobre todo con la pantalla apagada), así que no se unen al llegar: se unen al cerrar.
+ * - `elevation.csv`: diario aparte de la altitud barométrica (WC-65), igual que la FC: se une a los puntos al cerrar. Si
+ *   hay lectura barométrica cerca de un punto, gana a la altitud del GPS (que este reloj no da).
  * - `track.gpx`: se genera al cerrar la grabación. Es lo que se subirá a Velora como fuente secundaria (WC-54); nunca a
  *   Strava (02 §7). El reloj no tiene red propia: no puede subir nada por su cuenta.
  *
@@ -78,6 +83,7 @@ class TrackRecorder(
         var distance = 0.0
         var last: TrackPoint? = null
         var lastHeartRateAt: Long? = null
+        var lastElevationAt: Long? = null
     }
 
     /** Id de la grabación abierta en este proceso, si hay una. */
@@ -106,21 +112,42 @@ class TrackRecorder(
         val open = Open(meta.id, dir, meta.startedAt)
         readPoints(dir).forEach { open.track(it) }
         open.lastHeartRateAt = readHeartRates(dir).lastOrNull()?.timeEpochMs
+        open.lastElevationAt = readElevations(dir).lastOrNull()?.timeEpochMs
         current = open
         return open.id
     }
 
     /**
-     * Agrega un lote: [locations] tal como llegan de Health Services y las lecturas de FC del mismo lote. Cada uno va a
-     * su diario; la FC se asocia a los puntos al cerrar (lectura más cercana a ±[HR_MATCH_WINDOW_MS]), porque una lectura
-     * puede llegar en un lote anterior o posterior al de sus puntos.
+     * Agrega un lote: [locations] tal como llegan de Health Services y las lecturas de FC y de altitud barométrica del
+     * mismo lote. Cada uno va a su diario; la FC y la altitud se asocian a los puntos al cerrar (lectura más cercana a
+     * ±[HR_MATCH_WINDOW_MS] y ±[ELEVATION_MATCH_WINDOW_MS]), porque una lectura puede llegar en un lote anterior o
+     * posterior al de sus puntos.
      *
-     * Se descartan coordenadas inválidas, lecturas no positivas y lo que no avanza en el tiempo (un lote repetido no
-     * duplica nada).
+     * Se descartan coordenadas inválidas, lecturas no positivas o imposibles y lo que no avanza en el tiempo (un lote
+     * repetido no duplica nada).
      */
     @Synchronized
-    fun append(locations: List<TrackPoint>, heartRates: List<HeartRateSample>) {
+    fun append(
+        locations: List<TrackPoint>,
+        heartRates: List<HeartRateSample>,
+        elevations: List<ElevationSample> = emptyList(),
+    ) {
         val open = current ?: return
+        val acceptedElevations = mutableListOf<ElevationSample>()
+        for (sample in elevations.sortedBy { it.timeEpochMs }) {
+            if (!sample.meters.isPlausibleAltitude()) continue
+            val lastTime = acceptedElevations.lastOrNull()?.timeEpochMs ?: open.lastElevationAt
+            if (lastTime != null && sample.timeEpochMs <= lastTime) continue
+            acceptedElevations += sample
+        }
+        if (acceptedElevations.isNotEmpty()) {
+            appendLines(
+                File(open.dir, ELEVATIONS),
+                acceptedElevations.joinToString(separator = "") { "${it.timeEpochMs},${"%.1f".format(Locale.ROOT, it.meters)}\n" },
+            )
+            open.lastElevationAt = acceptedElevations.last().timeEpochMs
+        }
+
         val acceptedHr = mutableListOf<HeartRateSample>()
         for (sample in heartRates.sortedBy { it.timeEpochMs }) {
             if (sample.bpm <= 0) continue
@@ -198,7 +225,7 @@ class TrackRecorder(
     }
 
     private fun close(open: Open, status: RecordingStatus, endedAt: Long): RecordingSummary {
-        val points = withHeartRates(readPoints(open.dir), readHeartRates(open.dir))
+        val points = withElevations(withHeartRates(readPoints(open.dir), readHeartRates(open.dir)), readElevations(open.dir))
         val gpx = File(open.dir, GPX)
         if (points.isNotEmpty()) {
             val tmp = File(open.dir, "$GPX.tmp")
@@ -284,6 +311,15 @@ class TrackRecorder(
         HeartRateSample(time, bpm)
     }.toList()
 
+    /** Lee el diario de altitud barométrica (no existe en grabaciones anteriores a WC-65). */
+    private fun readElevations(dir: File): List<ElevationSample> = completeLines(File(dir, ELEVATIONS)).mapNotNull { line ->
+        val f = line.split(',')
+        if (f.size != 2) return@mapNotNull null
+        val time = f[0].toLongOrNull() ?: return@mapNotNull null
+        val meters = f[1].toDoubleOrNull()?.takeIf { it.isPlausibleAltitude() } ?: return@mapNotNull null
+        ElevationSample(time, meters)
+    }.toList()
+
     /** Solo cuentan las líneas terminadas en salto de línea: la última sin él quedó a medio escribir. */
     private fun completeLines(file: File): Sequence<String> {
         if (!file.isFile) return emptySequence()
@@ -295,9 +331,13 @@ class TrackRecorder(
         /** Ventana para asociar una lectura de FC a un punto GPS. */
         const val HR_MATCH_WINDOW_MS = 5_000L
 
+        /** Ventana para asociar una altitud barométrica a un punto GPS: la altitud cambia despacio, se tolera más. */
+        const val ELEVATION_MATCH_WINDOW_MS = 10_000L
+
         private const val META = "meta.properties"
         private const val POINTS = "points.csv"
         private const val HEART_RATES = "hr.csv"
+        private const val ELEVATIONS = "elevation.csv"
         private const val GPX = "track.gpx"
         private const val EARTH_RADIUS_M = 6_371_008.8
 
@@ -321,6 +361,22 @@ class TrackRecorder(
             if (heartRates.isEmpty()) return points
             val sorted = heartRates.sortedBy { it.timeEpochMs }
             return points.map { p -> if (p.heartRateBpm != null) p else p.copy(heartRateBpm = nearestHeartRate(sorted, p.timeEpochMs)) }
+        }
+
+        /** Altitud más cercana a [timeEpochMs] dentro de ±[ELEVATION_MATCH_WINDOW_MS]. [samples] ordenada por tiempo. */
+        internal fun nearestElevation(samples: List<ElevationSample>, timeEpochMs: Long): Double? {
+            if (samples.isEmpty()) return null
+            val i = samples.binarySearchBy(timeEpochMs) { it.timeEpochMs }.let { if (it >= 0) it else -it - 1 }
+            return listOfNotNull(samples.getOrNull(i - 1), samples.getOrNull(i))
+                .filter { abs(it.timeEpochMs - timeEpochMs) <= ELEVATION_MATCH_WINDOW_MS }
+                .minByOrNull { abs(it.timeEpochMs - timeEpochMs) }?.meters
+        }
+
+        /** Une la altitud barométrica con los puntos al cerrar. Si hay lectura cercana, gana a la del GPS. */
+        internal fun withElevations(points: List<TrackPoint>, elevations: List<ElevationSample>): List<TrackPoint> {
+            if (elevations.isEmpty()) return points
+            val sorted = elevations.sortedBy { it.timeEpochMs }
+            return points.map { p -> nearestElevation(sorted, p.timeEpochMs)?.let { p.copy(altitudeMeters = it) } ?: p }
         }
 
         internal fun haversineMeters(a: TrackPoint, b: TrackPoint): Double {
